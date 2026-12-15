@@ -1,0 +1,79 @@
+name: Generate and Publish Stoic Reel
+
+on:
+  schedule:
+    - cron: "30 13 * * *"
+    - cron: "0 22 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Render video only without posting to Instagram (true/false)"
+        required: false
+        default: "false"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Generate and render 1080x1920 Reel
+        id: render
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+          IG_TOKEN: ${{ secrets.IG_TOKEN }}
+          IG_USER_ID: ${{ secrets.IG_USER_ID }}
+          DRY_RUN: "true"
+        run: |
+          python main.py
+
+      - name: Host rendered MP4 via GitHub Release asset
+        id: release
+        if: inputs.dry_run != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="reel-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          gh release create "$TAG" build/reel_final.mp4 \
+            --title "Automated Reel ${GITHUB_RUN_ID}" \
+            --notes "Temporary asset for Instagram Graph API ingestion"
+          ASSET_URL=$(gh release view "$TAG" --json assets --jq '.assets[0].url')
+          echo "video_url=$ASSET_URL" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Publish Reel to Instagram
+        if: inputs.dry_run != 'true'
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+          IG_TOKEN: ${{ secrets.IG_TOKEN }}
+          IG_USER_ID: ${{ secrets.IG_USER_ID }}
+          RELEASE_VIDEO_URL: ${{ steps.release.outputs.video_url }}
+          DRY_RUN: "false"
+        run: |
+          python main.py
+
+      - name: Clean up temporary release
+        if: always() && steps.release.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          gh release delete "$TAG" --yes || true
+          git push origin --delete "$TAG" 2>/dev/null || true
+          
